@@ -1,0 +1,529 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>STELLAR DRIFT — a 60 second voyage</title>
+<style>
+  html,body{margin:0;padding:0;height:100%;background:#000;overflow:hidden;
+    font-family:"Segoe UI",system-ui,-apple-system,sans-serif;}
+  canvas{position:absolute;inset:0;width:100vw;height:100vh;display:block;}
+  .overlay{position:absolute;inset:0;display:flex;flex-direction:column;
+    align-items:center;justify-content:center;text-align:center;color:#dfe9ff;
+    pointer-events:none;user-select:none;z-index:10;}
+  #start{background:radial-gradient(ellipse at center,rgba(10,14,40,.55),rgba(0,0,5,.92));
+    pointer-events:auto;cursor:pointer;z-index:30;}
+  #start .s1{font-size:6.5vw;font-weight:200;letter-spacing:.42em;text-indent:.42em;
+    color:#eaf2ff;text-shadow:0 0 18px rgba(120,160,255,.9),0 0 60px rgba(80,120,255,.5);}
+  #start .s2{margin-top:3vh;font-size:1.3vw;letter-spacing:.35em;text-indent:.35em;
+    color:#9fb4e8;animation:pulse 2.2s ease-in-out infinite;}
+  #start .s3{margin-top:1.2vh;font-size:.85vw;letter-spacing:.25em;color:#5d6c96;}
+  @keyframes pulse{0%,100%{opacity:.35}50%{opacity:1}}
+  #title{opacity:0;}
+  #t1{font-size:6.2vw;font-weight:200;letter-spacing:.5em;text-indent:.5em;
+    text-shadow:0 0 16px rgba(130,170,255,.95),0 0 70px rgba(90,130,255,.55),0 0 140px rgba(60,90,220,.35);}
+  #t2{margin-top:2.6vh;font-size:1.15vw;letter-spacing:.55em;text-indent:.55em;color:#a8bcea;}
+  #hint{position:absolute;bottom:2.2vh;left:0;right:0;text-align:center;z-index:20;
+    font-size:.75vw;letter-spacing:.3em;color:#4d5a80;opacity:0;transition:opacity 1s;pointer-events:none;}
+  #flash{position:absolute;inset:0;background:#fff;opacity:0;pointer-events:none;z-index:15;}
+</style>
+</head>
+<body>
+<canvas id="c"></canvas>
+<div id="flash"></div>
+<div id="title" class="overlay"><div id="t1">STELLAR DRIFT</div><div id="t2">A 60 SECOND VOYAGE THROUGH THE STARS</div></div>
+<div id="hint">F FULLSCREEN &nbsp;·&nbsp; 1 / 2 / 3 QUALITY &nbsp;·&nbsp; R REPLAY</div>
+<div id="start" class="overlay"><div class="s1">STELLAR DRIFT</div>
+<div class="s2">CLICK OR PRESS ANY KEY TO BEGIN</div>
+<div class="s3">60S OF GRAPHICS · ENDLESS CHILLOUT MIX · HEADPHONES RECOMMENDED</div></div>
+<script>
+"use strict";
+/* ============================== SETUP ============================== */
+const canvas=document.getElementById("c");
+const gl=canvas.getContext("webgl",{antialias:false,alpha:false,powerPreference:"high-performance"});
+if(!gl){document.getElementById("start").innerHTML="<div class='s1'>WebGL unavailable</div>";throw new Error("no webgl");}
+
+const BPM=128, BEAT=60/BPM, BAR=4*BEAT;           // legacy visual bar timing
+const MBPM=88, MBEAT=60/MBPM, MBAR=4*MBEAT;       // endless chillout breakbeat tempo
+const BOUNDS=[0,8,18,30,43.125,60];               // scene boundaries (scene4 music hits at 43.125)
+const WARP_AT=[8,18,30,43.125];
+const FLASH_AT=[18,30,43.125];
+const NOVA_START=56.25, FINAL_HIT=31*BAR;         // 58.125s supernova / final chord
+
+let quality=2; // 0:fast .5x  1:balanced .75x  2:full/native (capped 3840x2160)
+const QSCALE=[0.5,0.75,1.0];
+let userSetQuality=false;
+
+function resize(){
+  const dpr=Math.min(window.devicePixelRatio||1,2);
+  let w=Math.floor(window.innerWidth*dpr*QSCALE[quality]);
+  let h=Math.floor(window.innerHeight*dpr*QSCALE[quality]);
+  w=Math.min(w,3840); h=Math.min(h,2160);
+  if(canvas.width!==w||canvas.height!==h){canvas.width=w;canvas.height=h;gl.viewport(0,0,w,h);}
+}
+window.addEventListener("resize",resize); resize();
+
+/* ============================== SHADERS ============================== */
+const FS_VS=`attribute vec2 aPos;varying vec2 vUv;void main(){vUv=aPos;gl_Position=vec4(aPos,0.,1.);}`;
+const FS=`precision highp float;
+uniform vec2 uRes;uniform float uTime,uScene,uLocal,uWarp,uPulse,uNova,uMaster,uFade;
+varying vec2 vUv;
+float hash21(vec2 p){p=fract(p*vec2(123.34,456.21));p+=dot(p,p+45.32);return fract(p.x*p.y);}
+float hash31(vec3 p){p=fract(p*0.3183099+vec3(0.1,0.2,0.3));p*=17.0;return fract(p.x*p.y*p.z*(p.x+p.y+p.z));}
+mat2 rot(float a){float c=cos(a),s=sin(a);return mat2(c,-s,s,c);}
+float vnoise(vec2 p){vec2 i=floor(p),f=fract(p);f=f*f*(3.0-2.0*f);
+ float a=hash21(i),b=hash21(i+vec2(1.,0.)),c=hash21(i+vec2(0.,1.)),d=hash21(i+vec2(1.,1.));
+ return mix(mix(a,b,f.x),mix(c,d,f.x),f.y);}
+float fbm(vec2 p){float v=0.0,a=0.5;for(int i=0;i<5;i++){v+=a*vnoise(p);p=rot(0.73)*p*2.02+3.1;a*=0.5;}return v;}
+vec3 pal(float t){return 0.52+0.45*cos(6.28318*(t+vec3(0.00,0.12,0.35)));}
+vec3 starlayer(vec2 uv,float scale,float t,float dens){
+ vec2 p=uv*scale;vec2 id=floor(p);vec2 f=fract(p)-0.5;vec3 col=vec3(0.0);
+ float h=hash21(id);
+ if(h>1.0-dens){
+  vec2 pos=(vec2(hash21(id+7.13),hash21(id+3.71))-0.5)*0.8;
+  float d=length(f-pos);
+  float tw=0.55+0.45*sin(t*(2.0+h*7.0)+h*40.0);
+  float b=smoothstep(0.09,0.0,d)*tw;
+  col+=mix(vec3(0.75,0.85,1.0),vec3(1.0,0.85,0.6),step(0.93,h))*(0.45+h)*b;
+ }
+ return col;}
+void main(){
+ vec2 fc=gl_FragCoord.xy;
+ if(uScene<-0.5){gl_FragColor=vec4(0.0,0.0,0.0,uFade);return;}
+ vec2 uv=(fc*2.0-uRes)/uRes.y;
+ float t=uTime;vec3 col=vec3(0.0);
+ if(uScene<0.5||uScene>4.5){
+  /* --- scene 0 / 5: title starfield --- */
+  float zoom=1.0-uWarp*0.35;
+  vec2 p=rot(t*0.02+uWarp*uWarp*0.35)*uv*zoom;
+  col=vec3(0.012,0.014,0.032);
+  col+=starlayer(p,10.0,t,0.10);
+  col+=starlayer(p*1.7+13.1,20.0,t,0.09)*0.8;
+  col+=starlayer(p*0.6+7.7,6.0,t,0.06)*1.25;
+  float r=length(uv);
+  col+=vec3(0.18,0.28,0.6)*0.16*exp(-r*2.4)*(1.0+uPulse*0.35);
+  if(uWarp>0.02){
+   float a2=atan(uv.y,uv.x);
+   float sec=floor(a2*25.0);
+   float hs=hash21(vec2(sec,floor(t*3.0)));
+   float line=smoothstep(0.72,1.0,hs)*smoothstep(0.12,0.85,r);
+   col+=vec3(0.7,0.8,1.0)*line*uWarp*1.1*(0.5+0.5*sin(r*22.0-t*42.0));
+  }
+ }else if(uScene<1.5){
+  /* --- scene 1: nebula drift --- */
+  vec2 p=rot(uLocal*0.045+uWarp*uWarp*0.3)*uv*(1.0-uWarp*0.25)+vec2(uLocal*0.035,0.0);
+  float q=fbm(p*2.0+vec2(0.0,t*0.03));
+  float n=fbm(p*2.2+q*1.6);
+  col=mix(vec3(0.015,0.02,0.09),vec3(0.30,0.13,0.50),smoothstep(0.25,0.8,n));
+  col=mix(col,vec3(0.85,0.35,0.55),pow(smoothstep(0.55,0.95,n),2.0)*0.55);
+  col=mix(col,vec3(0.25,0.55,0.95),pow(smoothstep(0.2,0.5,n),2.0)*0.35);
+  col*=0.55+0.55*fbm(p*5.0+2.0);
+  col*=1.0+uPulse*0.18;
+  col+=starlayer(uv,16.0,t,0.13);
+  col+=starlayer(uv*1.4+9.2,30.0,t,0.10)*0.7;
+ }else if(uScene<2.5){
+  col=vec3(0.0); /* points scene handled separately */
+ }else if(uScene<3.5){
+  /* --- scene 3: hyperspace tunnel --- */
+  float r=length(uv)+0.001;
+  float a=atan(uv.y,uv.x);
+  float TPX=19.0/6.2831853; /* seamless angular period */
+  float z=1.25/r+uLocal*2.6;
+  float stretch=1.0+3.5*uWarp+2.2*uPulse;
+  vec2 tp=vec2(a*TPX,z);
+  vec2 id=floor(tp),f=fract(tp);
+  vec2 offs=(vec2(hash21(id),hash21(id+5.0))-0.5)*0.7;
+  vec2 g=f-0.5-offs;g.y/=stretch;
+  float h=hash21(id+11.0);
+  float s=smoothstep(0.11,0.0,length(g))*(h>0.62?1.0:0.28);
+  col+=pal(h*3.0+z*0.02+uLocal*0.12)*s*(0.55+1.6*exp(-r*1.4));
+  float ring=smoothstep(0.07,0.0,abs(fract(z*0.5)-0.5)-0.42);
+  col+=vec3(0.30,0.50,1.00)*ring*0.45;
+  col+=pal(z*0.05+uLocal*0.05)*0.10*exp(-r*1.8);
+  col+=vec3(0.9,0.95,1.0)*0.035/r;
+  col*=1.0+uPulse*0.4;
+ }else{
+  /* --- scene 4: 3D madness — volumetric star lattice flight --- */
+  vec3 ro=vec3(0.0,0.0,t*7.5);
+  vec2 uvp=uv*(1.0-0.30*uNova);
+  vec3 rd=normalize(vec3(uvp,1.55));
+  float roll=uLocal*0.55+sin(uLocal*1.7)*0.55;
+  rd.xy=rot(roll)*rd.xy;
+  rd.xz=rot(sin(t*0.9)*0.25)*rd.xz;
+  ro.xy+=vec2(sin(t*47.0),cos(t*41.0))*0.06*uNova;
+  vec3 col2=vec3(0.0);
+  float tz=0.4+uPulse*0.25;
+  for(int i=0;i<46;i++){
+   vec3 p=ro+rd*tz;
+   float sw=p.z*0.055*sin(uLocal*0.8)+uLocal*0.12;
+   p.xy=rot(sw)*p.xy;
+   vec3 c=mod(p+1.0,2.0)-1.0;
+   float d=length(c);
+   vec3 cell=floor((p+1.0)/2.0);
+   float h=hash31(cell);
+   float h2=hash31(cell+19.19);
+   float bright=step(0.30,h2);
+   float gg=(0.018+0.05*h)*bright/(0.018+d*d*0.33);
+   gg=min(gg,3.5);
+   col2+=pal(h*2.0+t*0.35)*gg*exp(-tz*0.055);
+   tz+=0.34;
+  }
+  col=col2;
+  col+=vec3(0.045,0.03,0.10)*(1.0+fbm(uv*3.0+t*0.25));
+  col*=1.0+uPulse*0.45;
+  col*=1.0+uNova*uNova*9.0;
+  col=mix(col,vec3(1.0,0.96,0.9),uNova*uNova);
+ }
+ col*=uMaster;
+ float vig=smoothstep(2.0,0.5,length(uv*vec2(0.95,1.15)));
+ col*=0.35+0.65*vig;
+ col+=(hash21(fc+fract(t)*61.7)-0.5)*0.035;
+ gl_FragColor=vec4(col,1.0);
+}`;
+const PT_VS=`precision highp float;
+attribute vec3 aPos;attribute vec3 aCol;attribute float aPh;
+uniform float uTime,uPx;
+varying vec3 vCol;varying float vTw;
+void main(){
+ float zc=aPos.z+16.0;
+ vec2 ndc=aPos.xy*(2.6/max(zc,0.6));
+ gl_Position=vec4(ndc,0.0,1.0);
+ float tw=0.7+0.42*sin(uTime*3.0+aPh*6.2831);
+ vTw=tw;vCol=aCol;
+ gl_PointSize=max(1.5,uPx*tw*(10.0/max(zc,0.6)));
+}`;
+const PT_FS=`precision mediump float;
+varying vec3 vCol;varying float vTw;
+void main(){
+ float d=length(gl_PointCoord-0.5);
+ float a=smoothstep(0.5,0.0,d);
+ float core=pow(a,3.0);
+ gl_FragColor=vec4(vCol*(core*1.4+a*0.25)*vTw,1.0);
+}`;
+
+function compile(type,src){const s=gl.createShader(type);gl.shaderSource(s,src);gl.compileShader(s);
+ if(!gl.getShaderParameter(s,gl.COMPILE_STATUS))throw new Error(gl.getShaderInfoLog(s)+"\n"+src);return s;}
+function program(vs,fs){const p=gl.createProgram();gl.attachShader(p,compile(gl.VERTEX_SHADER,vs));
+ gl.attachShader(p,compile(gl.FRAGMENT_SHADER,fs));gl.linkProgram(p);
+ if(!gl.getProgramParameter(p,gl.LINK_STATUS))throw new Error(gl.getProgramInfoLog(p));return p;}
+const fsProg=program(FS_VS,FS), ptProg=program(PT_VS,PT_FS);
+const fu={};["uRes","uTime","uScene","uLocal","uWarp","uPulse","uNova","uMaster","uFade"]
+ .forEach(n=>fu[n]=gl.getUniformLocation(fsProg,n));
+const quadBuf=gl.createBuffer();
+gl.bindBuffer(gl.ARRAY_BUFFER,quadBuf);
+gl.bufferData(gl.ARRAY_BUFFER,new Float32Array([-1,-1,3,-1,-1,3]),gl.STATIC_DRAW);
+const aPosFs=gl.getAttribLocation(fsProg,"aPos");
+
+/* ============================== POINT SCENE (shape morph) ============================== */
+const NPTS=16000;
+const shapes=[new Float32Array(NPTS*3),new Float32Array(NPTS*3),new Float32Array(NPTS*3),new Float32Array(NPTS*3)];
+(function buildShapes(){
+ const GA=2.39996323;
+ for(let i=0;i<NPTS;i++){
+  const j=i/NPTS;let x,y,z;
+  // 0: fibonacci sphere
+  {const yy=1-2*(i+0.5)/NPTS;const rr=Math.sqrt(Math.max(0,1-yy*yy));const th=i*GA;
+   shapes[0][i*3]=Math.cos(th)*rr*5.2;shapes[0][i*3+1]=yy*5.2;shapes[0][i*3+2]=Math.sin(th)*rr*5.2;}
+  // 1: torus (facing camera)
+  {const u=i*GA*1.0,v=i*0.6180339887*22.0;const R=4.4,r=1.55;
+   shapes[1][i*3]=(R+r*Math.cos(v))*Math.cos(u);shapes[1][i*3+1]=(R+r*Math.cos(v))*Math.sin(u);shapes[1][i*3+2]=r*Math.sin(v);}
+  // 2: trefoil knot
+  {const s=j*Math.PI*2;const k=1.75;
+   shapes[2][i*3]=k*(Math.sin(s)+2*Math.sin(2*s))+(Math.random()-0.5)*0.35;
+   shapes[2][i*3+1]=k*(Math.cos(s)-2*Math.cos(2*s))+(Math.random()-0.5)*0.35;
+   shapes[2][i*3+2]=k*(-Math.sin(3*s))*0.9+(Math.random()-0.5)*0.35;}
+  // 3: spiral galaxy
+  {const arm=i%3;const rr2=Math.pow(j,0.62)*7.2;const ang=arm*2.0944+rr2*0.85+(Math.random()-0.5)*0.5;
+   shapes[3][i*3]=Math.cos(ang)*rr2;shapes[3][i*3+1]=Math.sin(ang)*rr2;shapes[3][i*3+2]=(Math.random()-0.5)*(0.5+rr2*0.18);}
+ }
+})();
+const ptCols=new Float32Array(NPTS*3), ptPh=new Float32Array(NPTS);
+for(let i=0;i<NPTS;i++){
+ const rnd=Math.random();
+ let r,g,b;
+ if(rnd<0.16){r=1.0;g=0.78;b=0.5;}       // warm gold
+ else if(rnd<0.26){r=1.0;g=0.55;b=0.75;} // pink
+ else {r=0.62+Math.random()*0.2;g=0.75+Math.random()*0.15;b=1.0;} // blue-white
+ ptCols[i*3]=r;ptCols[i*3+1]=g;ptCols[i*3+2]=b;ptPh[i]=Math.random();
+}
+const inter=new Float32Array(NPTS*7);
+for(let i=0;i<NPTS;i++){inter[i*7+3]=ptCols[i*3];inter[i*7+4]=ptCols[i*3+1];inter[i*7+5]=ptCols[i*3+2];inter[i*7+6]=ptPh[i];}
+const ptBuf=gl.createBuffer();
+gl.bindBuffer(gl.ARRAY_BUFFER,ptBuf);
+gl.bufferData(gl.ARRAY_BUFFER,inter.byteLength,gl.DYNAMIC_DRAW);
+const aPos=gl.getAttribLocation(ptProg,"aPos"),aCol=gl.getAttribLocation(ptProg,"aCol"),aPh=gl.getAttribLocation(ptProg,"aPh");
+const puT=gl.getUniformLocation(ptProg,"uTime"),puPx=gl.getUniformLocation(ptProg,"uPx");
+
+function smooth(x){return x*x*(3-2*x);}
+function drawPoints(t,local,warp){
+ const seg=Math.min(local/3,2.999);const i0=Math.floor(seg);const f=smooth(seg-i0);
+ const A=shapes[i0],Bv=shapes[i0+1];
+ const ca=Math.cos(t*0.35),sa=Math.sin(t*0.35);
+ const cx=Math.cos(0.38*Math.sin(t*0.23)+0.18),sx=Math.sin(0.38*Math.sin(t*0.23)+0.18);
+ const ex=1+warp*warp*4.5;
+ for(let i=0;i<NPTS;i++){
+  const i3=i*3;
+  let x=A[i3]+(Bv[i3]-A[i3])*f;
+  let y=A[i3+1]+(Bv[i3+1]-A[i3+1])*f;
+  let z=A[i3+2]+(Bv[i3+2]-A[i3+2])*f;
+  x*=ex;y*=ex;z*=ex;
+  let x1=x*ca+z*sa, z1=-x*sa+z*ca;      // rotY
+  let y1=y*cx-z1*sx, z2=y*sx+z1*cx;     // rotX
+  const o=i*7;inter[o]=x1;inter[o+1]=y1;inter[o+2]=z2;
+ }
+ gl.bindBuffer(gl.ARRAY_BUFFER,ptBuf);
+ gl.bufferSubData(gl.ARRAY_BUFFER,0,inter);
+ gl.enableVertexAttribArray(aPos);gl.vertexAttribPointer(aPos,3,gl.FLOAT,false,28,0);
+ gl.enableVertexAttribArray(aCol);gl.vertexAttribPointer(aCol,3,gl.FLOAT,false,28,12);
+ gl.enableVertexAttribArray(aPh);gl.vertexAttribPointer(aPh,1,gl.FLOAT,false,28,24);
+ gl.uniform1f(puT,t);gl.uniform1f(puPx,canvas.height/170);
+ gl.drawArrays(gl.POINTS,0,NPTS);
+ gl.disableVertexAttribArray(aPos);gl.disableVertexAttribArray(aCol);gl.disableVertexAttribArray(aPh);
+}
+
+/* ============================== AUDIO ============================== */
+let AC=null,master=null,delaySend=null,noiseBuf=null;
+function mtof(m){return 440*Math.pow(2,(m-69)/12);}
+function initAudio(){
+ AC=new (window.AudioContext||window.webkitAudioContext)();
+ master=AC.createGain();
+ const comp=AC.createDynamicsCompressor();
+ comp.threshold.value=-14;comp.ratio.value=6;
+ master.connect(comp);comp.connect(AC.destination);
+ const delay=AC.createDelay(1.0);delay.delayTime.value=MBEAT*0.75;
+ const fb=AC.createGain();fb.gain.value=0.34;
+ const wet=AC.createGain();wet.gain.value=0.4;
+ delay.connect(fb);fb.connect(delay);delay.connect(wet);wet.connect(master);
+ delaySend=AC.createGain();delaySend.connect(delay);
+ noiseBuf=AC.createBuffer(1,AC.sampleRate,AC.sampleRate);
+ const d=noiseBuf.getChannelData(0);for(let i=0;i<d.length;i++)d[i]=Math.random()*2-1;
+ // vinyl-air bed: barely-audible filtered noise wash, runs forever
+ const bs=AC.createBufferSource();bs.buffer=noiseBuf;bs.loop=true;
+ const bfp=AC.createBiquadFilter();bfp.type="bandpass";bfp.frequency.value=2600;bfp.Q.value=0.6;
+ const bg=AC.createGain();bg.gain.value=0.006;
+ bs.connect(bfp);bfp.connect(bg);bg.connect(master);bs.start(AC.currentTime);
+}
+function noiseSrc(t,dur){const s=AC.createBufferSource();s.buffer=noiseBuf;s.loop=true;s.start(t);s.stop(t+dur+0.05);return s;}
+function kick(t,g){const o=AC.createOscillator(),ga=AC.createGain();
+ o.frequency.setValueAtTime(165,t);o.frequency.exponentialRampToValueAtTime(44,t+0.09);
+ ga.gain.setValueAtTime(g*0.95,t);ga.gain.exponentialRampToValueAtTime(0.001,t+0.26);
+ o.connect(ga);ga.connect(master);o.start(t);o.stop(t+0.3);}
+function snare(t,g){const n=noiseSrc(t,0.25),bp=AC.createBiquadFilter(),ga=AC.createGain();
+ bp.type="bandpass";bp.frequency.value=1900;bp.Q.value=0.9;
+ ga.gain.setValueAtTime(g,t);ga.gain.exponentialRampToValueAtTime(0.001,t+0.16);
+ n.connect(bp);bp.connect(ga);ga.connect(master);
+ const o=AC.createOscillator(),og=AC.createGain();o.type="triangle";
+ o.frequency.setValueAtTime(210,t);o.frequency.exponentialRampToValueAtTime(120,t+0.08);
+ og.gain.setValueAtTime(g*0.5,t);og.gain.exponentialRampToValueAtTime(0.001,t+0.09);
+ o.connect(og);og.connect(master);o.start(t);o.stop(t+0.1);}
+function hat(t,g,open){const n=noiseSrc(t,open?0.4:0.08),hp=AC.createBiquadFilter(),ga=AC.createGain();
+ hp.type="highpass";hp.frequency.value=7600;
+ ga.gain.setValueAtTime(g,t);ga.gain.exponentialRampToValueAtTime(0.001,t+(open?0.35:0.045));
+ n.connect(hp);hp.connect(ga);ga.connect(master);}
+function bassN(t,midi,dur,g){const o=AC.createOscillator(),lp=AC.createBiquadFilter(),ga=AC.createGain();
+ o.type="sawtooth";o.frequency.value=mtof(midi);
+ lp.type="lowpass";lp.frequency.setValueAtTime(600,t);lp.frequency.exponentialRampToValueAtTime(180,t+dur);lp.Q.value=4;
+ ga.gain.setValueAtTime(0.0001,t);ga.gain.linearRampToValueAtTime(g,t+0.008);
+ ga.gain.exponentialRampToValueAtTime(0.001,t+dur);
+ o.connect(lp);lp.connect(ga);ga.connect(master);o.start(t);o.stop(t+dur+0.05);}
+function pluck(t,midi,dur,g,toDelay){const o=AC.createOscillator(),lp=AC.createBiquadFilter(),ga=AC.createGain();
+ o.type="sawtooth";o.frequency.value=mtof(midi);
+ lp.type="lowpass";lp.frequency.setValueAtTime(3800,t);lp.frequency.exponentialRampToValueAtTime(420,t+dur+0.08);
+ ga.gain.setValueAtTime(0.0001,t);ga.gain.linearRampToValueAtTime(g,t+0.006);
+ ga.gain.exponentialRampToValueAtTime(0.001,t+dur+0.1);
+ o.connect(lp);lp.connect(ga);ga.connect(master);
+ if(toDelay){const s=AC.createGain();s.gain.value=g*0.55;ga.connect(s);s.connect(delaySend);}
+ o.start(t);o.stop(t+dur+0.15);}
+function padChord(t,notes,dur,g){const lp=AC.createBiquadFilter();lp.type="lowpass";lp.frequency.value=850;
+ const ga=AC.createGain();ga.gain.setValueAtTime(0.0001,t);
+ ga.gain.linearRampToValueAtTime(g,t+Math.min(1.4,dur*0.35));
+ ga.gain.setValueAtTime(g,t+dur*0.7);ga.gain.exponentialRampToValueAtTime(0.0001,t+dur);
+ lp.connect(ga);ga.connect(master);
+ notes.forEach((n,k)=>{[0.997,1.004].forEach(det=>{
+  const o=AC.createOscillator();o.type="sawtooth";o.frequency.value=mtof(n)*det;
+  const og=AC.createGain();og.gain.value=0.5/notes.length;
+  o.connect(og);og.connect(lp);o.start(t);o.stop(t+dur+0.05);});});}
+function riser(t,dur,g){const n=noiseSrc(t,dur),bp=AC.createBiquadFilter(),ga=AC.createGain();
+ bp.type="bandpass";bp.Q.value=2.5;
+ bp.frequency.setValueAtTime(220,t);bp.frequency.exponentialRampToValueAtTime(7200,t+dur);
+ ga.gain.setValueAtTime(0.0001,t);ga.gain.linearRampToValueAtTime(g,t+dur);
+ ga.gain.exponentialRampToValueAtTime(0.0001,t+dur+0.06);
+ n.connect(bp);bp.connect(ga);ga.connect(master);}
+function crash(t,g){const n=noiseSrc(t,2.0),hp=AC.createBiquadFilter(),ga=AC.createGain();
+ hp.type="highpass";hp.frequency.value=3200;
+ ga.gain.setValueAtTime(g,t);ga.gain.exponentialRampToValueAtTime(0.001,t+1.8);
+ n.connect(hp);hp.connect(ga);ga.connect(master);}
+function boom(t){const o=AC.createOscillator(),ga=AC.createGain();o.type="sine";
+ o.frequency.setValueAtTime(72,t);o.frequency.exponentialRampToValueAtTime(27,t+1.0);
+ ga.gain.setValueAtTime(0.9,t);ga.gain.exponentialRampToValueAtTime(0.001,t+1.3);
+ o.connect(ga);ga.connect(master);o.start(t);o.stop(t+1.4);}
+
+/* ---- endless ambient breakbeat / chillout scheduler ---- */
+const PENT=[69,72,74,76,79,81,84];
+const CHD=[[57,60,64,71],[53,57,60,64],[55,60,64,67],[55,59,62,69]]; // Am9 Fmaj9 Cmaj7/G G6/9
+const BRT=[33,29,36,31];
+function srnd(seed){let s=seed>>>0;return function(){s=(s+0x6D2B79F5)|0;let t=Math.imul(s^s>>>15,1|s);t=(t+Math.imul(t^t>>>7,61|t))^t;return ((t^t>>>14)>>>0)/4294967296;};}
+function scheduleBar(b,tb){
+ const rnd=srnd((b*2654435761)>>>0);
+ const ci=b%4,ch=CHD[ci],rt=BRT[ci];
+ const SW=MBEAT*0.07;
+ const intro=b<4,brk=b>=20&&b<23,endless=b>=23;
+ const dense=(b>=16&&b<20)||(endless&&rnd()<0.35);
+ const full=b>=11;
+ const pg=intro?0.06:(brk?0.11:0.085);
+ padChord(tb,ch,MBAR*1.08,pg);
+ if(intro){
+  if(rnd()<0.85)pluck(tb+MBEAT*(1+Math.floor(rnd()*3)),ch[Math.floor(rnd()*4)]+24,0.9,0.045,true);
+  return;
+ }
+ if(brk){ // half-time ambient breakdown around the nova
+  kick(tb,0.65);snare(tb+2*MBEAT,0.28);
+  hat(tb,0.1,true);
+  bassN(tb,rt,MBAR*0.9,0.16);
+  if(rnd()<0.7)pluck(tb+MBEAT*(0.5+Math.floor(rnd()*3)),ch[Math.floor(rnd()*4)]+12,1.2,0.06,true);
+  if(b%4===3)hat(tb+3*MBEAT,0.07,false);
+  return;
+ }
+ // breakbeat drums: soft sub kicks, snare on 2 & 4, ghost snares
+ const ks=[0,10];
+ if(full&&rnd()<0.4)ks.push(6);
+ if(dense){ks.push(7);if(rnd()<0.5)ks.push(14);}
+ for(let i=0;i<ks.length;i++)kick(tb+ks[i]*MBEAT/4,0.8);
+ snare(tb+MBEAT,0.38);snare(tb+3*MBEAT,0.38);
+ if(rnd()<0.5)snare(tb+7*MBEAT/4,0.09);
+ if(dense&&rnd()<0.6)snare(tb+15*MBEAT/4,0.11);
+ // swung 16th hats
+ for(let s=0;s<16;s++){
+  if(dense&&s%2===0&&rnd()<0.25)continue;
+  const hg=(s%4===0)?0.1:(s%2===0?0.065:0.045);
+  hat(tb+s*MBEAT/4+(s%2?SW:0),hg,false);
+ }
+ if(full&&rnd()<0.35)hat(tb+14*MBEAT/4+SW,0.08,true);
+ // warm sub bass
+ bassN(tb,rt,MBEAT*0.8,0.17);
+ if(rnd()<0.6)bassN(tb+10*MBEAT/4,rt+12,MBEAT*0.4,0.12);
+ if(dense&&rnd()<0.5)bassN(tb+6*MBEAT/4,rt,MBEAT*0.3,0.11);
+ // dubby lead plucks
+ const nL=dense?2:(full?1:(rnd()<0.5?1:0));
+ for(let i=0;i<nL;i++){
+  const s=Math.floor(rnd()*12);
+  pluck(tb+s*MBEAT/4,PENT[Math.floor(rnd()*PENT.length)],0.5,0.07,true);
+ }
+ if(dense)for(let s=0;s<6;s++)pluck(tb+(8+s)*MBEAT/4,ch[s%4]+12,0.2,0.045,true);
+ if(b%8===7)for(let s=0;s<4;s++)snare(tb+(12+s)*MBEAT/4,0.1+0.05*s); // fill
+ if(b===4||b===11||b===16||b===20)crash(tb,0.16); // section shimmer
+}
+let barIdx=0,nextBarT=0,schedTimer=null;
+function startMusic(){
+ master.gain.setValueAtTime(0.0001,AC.currentTime);
+ master.gain.linearRampToValueAtTime(0.9,AC.currentTime+2.5);
+ barIdx=0;nextBarT=startAt+0.05;
+ schedTimer=setInterval(()=>{
+  const now=AC.currentTime;
+  while(nextBarT<now+0.4){scheduleBar(barIdx,nextBarT);barIdx++;nextBarT+=MBAR;}
+ },80);
+}
+
+/* ============================== TIMELINE / RENDER ============================== */
+const startEl=document.getElementById("start"),titleEl=document.getElementById("title"),
+ hintEl=document.getElementById("hint"),flashEl=document.getElementById("flash");
+let started=false,startAt=0;
+const t0perf=performance.now();
+function clock(){return started?(AC?AC.currentTime-startAt:(performance.now()-t0perf)/1000-0.1):0;}
+
+function sceneOf(t){for(let i=0;i<5;i++)if(t<BOUNDS[i+1])return i;return 5;}
+function warpAt(t){let w=0;for(const b of WARP_AT){const x=(t-(b-0.55))/0.95;
+ if(x>0&&x<1)w=Math.max(w,Math.pow(Math.sin(Math.PI*x),2));}return w;}
+function flashAt(t){let f=0;
+ for(const b of FLASH_AT)if(t>=b)f=Math.max(f,Math.exp(-(t-b)*9)*0.85);
+ if(t>=FINAL_HIT)f=Math.max(f,Math.exp(-(t-FINAL_HIT)*5)*1.0);
+ if(t<0.9)f=Math.max(f,Math.exp(-t*6)*0.95);   // loop-point flash: white cut back into the title
+ return Math.min(f,1);}
+
+function updateDom(t,tr){
+ // title
+ if(t<8){
+  const inn=smooth(Math.max(0,Math.min(1,(t-0.9)/1.6)));
+  const out=1-smooth(Math.max(0,Math.min(1,(t-6.7)/1.1)));
+  titleEl.style.opacity=(inn*out).toFixed(3);
+  titleEl.style.transform="scale("+(1.06-0.06*inn+0.12*(1-out))+")";
+ }else titleEl.style.opacity=0;
+ // flash
+ flashEl.style.opacity=flashAt(t).toFixed(3);
+ // hint
+ hintEl.style.opacity=(started&&tr<7)?0.9:0;
+}
+
+function render(t){
+ const i=sceneOf(t),local=t-BOUNDS[i];
+ const warp=warpAt(t);
+ const pulse=Math.exp(-5*((t/MBEAT)%1));
+ const nova=i===4?Math.pow(Math.max(0,Math.min(1,(t-NOVA_START)/(FINAL_HIT-NOVA_START))),1.6):0;
+ if(i===2){
+  // trail fade + additive points
+  gl.disable(gl.DEPTH_TEST);
+  gl.enable(gl.BLEND);gl.blendFunc(gl.SRC_ALPHA,gl.ONE_MINUS_SRC_ALPHA);
+  gl.useProgram(fsProg);gl.bindBuffer(gl.ARRAY_BUFFER,quadBuf);
+  gl.enableVertexAttribArray(aPosFs);gl.vertexAttribPointer(aPosFs,2,gl.FLOAT,false,0,0);
+  gl.uniform2f(fu.uRes,canvas.width,canvas.height);
+  gl.uniform1f(fu.uScene,-1);gl.uniform1f(fu.uFade,0.30);gl.uniform1f(fu.uTime,t);
+  gl.drawArrays(gl.TRIANGLES,0,3);
+  gl.disableVertexAttribArray(aPosFs);
+  gl.blendFunc(gl.ONE,gl.ONE);
+  gl.useProgram(ptProg);
+  drawPoints(t,local,warp);
+ }else{
+  gl.disable(gl.BLEND);
+  gl.clearColor(0,0,0,1);gl.clear(gl.COLOR_BUFFER_BIT);
+  gl.useProgram(fsProg);gl.bindBuffer(gl.ARRAY_BUFFER,quadBuf);
+  gl.enableVertexAttribArray(aPosFs);gl.vertexAttribPointer(aPosFs,2,gl.FLOAT,false,0,0);
+  gl.uniform2f(fu.uRes,canvas.width,canvas.height);
+  gl.uniform1f(fu.uTime,t);
+  gl.uniform1f(fu.uScene,i===5?5:i);
+  gl.uniform1f(fu.uLocal,i===5?t-BOUNDS[5]:local);
+  gl.uniform1f(fu.uWarp,warp);
+  gl.uniform1f(fu.uPulse,pulse);
+  gl.uniform1f(fu.uNova,nova);
+  gl.uniform1f(fu.uMaster,i===5?0.32:1.0);
+  gl.uniform1f(fu.uFade,0);
+  gl.drawArrays(gl.TRIANGLES,0,3);
+  gl.disableVertexAttribArray(aPosFs);
+ }
+}
+
+/* fps watchdog: auto-drop quality if struggling */
+let frames=0,fpsT=0;
+function frame(now){
+ const tr=clock();
+ if(started){
+  const t=tr%60;              // the 60s voyage loops forever
+  updateDom(t,tr);
+  render(t);
+  frames++;
+  if(now-fpsT>2000){
+   const fps=frames*1000/(now-fpsT);frames=0;fpsT=now;
+   if(fps<38&&quality>0&&!userSetQuality){quality--;resize();}
+  }
+ }
+ requestAnimationFrame(frame);
+}
+requestAnimationFrame(frame);
+
+/* ============================== INPUT ============================== */
+function begin(){
+ if(started)return;started=true;
+ startEl.style.display="none";
+ document.body.style.cursor="none";
+ try{initAudio();startAt=AC.currentTime+0.12;startMusic();}catch(e){startAt=performance.now()/1000;}
+}
+startEl.addEventListener("click",begin);
+window.addEventListener("keydown",e=>{
+ if(!started){begin();return;}
+ const k=e.key.toLowerCase();
+ if(k==="r")location.reload();
+ else if(k==="f"){if(document.fullscreenElement)document.exitFullscreen();else document.documentElement.requestFullscreen();}
+ else if(k==="1"||k==="2"||k==="3"){quality=+k-1;userSetQuality=true;resize();}
+});
+</script>
+</body>
+</html>
