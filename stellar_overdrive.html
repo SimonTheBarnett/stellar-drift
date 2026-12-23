@@ -28,16 +28,33 @@ html,body{margin:0;padding:0;height:100%;background:#000;overflow:hidden;
 #boot .fill{height:100%;width:0%;background:linear-gradient(90deg,#2a6adf,#7fd4ff);
   transition:width .15s;}
 #fade{position:fixed;inset:0;background:#000;pointer-events:none;opacity:0;}
+#gate{position:fixed;inset:0;z-index:11;display:none;flex-direction:column;justify-content:center;align-items:center;
+  background:radial-gradient(ellipse at 50% 42%, rgba(6,10,22,.45) 0%, rgba(0,0,0,.88) 78%);
+  color:#dfe9ff;text-align:center;cursor:pointer;user-select:none;-webkit-user-select:none;touch-action:manipulation;
+  transition:opacity .5s;opacity:0;}
+#gate.show{display:flex;}
+#gate.lit{opacity:1;}
+#gate .g1{font-size:min(7vw,40px);letter-spacing:.35em;text-indent:.35em;text-shadow:0 0 26px rgba(90,160,255,.75);}
+#gate .g2{margin-top:8px;font-size:10px;letter-spacing:.4em;color:#7f97bd;}
+#gate .g3{margin-top:46px;font-size:14px;letter-spacing:.28em;color:#9fd0ff;animation:pulse 1.7s ease-in-out infinite;}
+#gate .g4{margin-top:14px;font-size:10px;letter-spacing:.16em;color:#57708f;padding:0 16px;}
+@keyframes pulse{0%,100%{opacity:.3}50%{opacity:1}}
 </style>
 </head>
 <body>
 <canvas id="c"></canvas>
 <div id="title"><div class="t1">STELLAR</div><div class="t2">OVERDRIVE</div><div class="t3">A 120 SECOND VOYAGE THROUGH LIGHT</div></div>
 <div id="hud">
-  <div class="keys"><b>SPACE</b> pause &nbsp;<b>R</b> restart &nbsp;<b>F</b> fullscreen &nbsp;<b>M</b> mute &nbsp;<b>1/2/3</b> quality &nbsp;<b>click</b> audio</div>
+  <div class="keys"><b>SPACE</b> pause &nbsp;<b>R</b> restart &nbsp;<b>F</b> fullscreen &nbsp;<b>M</b> mute &nbsp;<b>1/2/3</b> quality</div>
   <div id="stats"></div>
 </div>
 <div id="boot"><div>STELLAR OVERDRIVE</div><div class="bar"><div class="fill" id="bootfill"></div></div><div id="bootmsg" style="margin-top:10px;font-size:10px;opacity:.7">compiling shaders</div></div>
+<div id="gate">
+  <div class="g1">STELLAR OVERDRIVE</div>
+  <div class="g2">A 120 SECOND VOYAGE THROUGH LIGHT</div>
+  <div class="g3">CLICK OR TAP TO START</div>
+  <div class="g4">SOUND BEGINS WITH THE SHOW &nbsp;&middot;&nbsp; HEADPHONES RECOMMENDED &nbsp;&middot;&nbsp; TOUCH READY</div>
+</div>
 <div id="fade"></div>
 <script>
 "use strict";
@@ -165,7 +182,12 @@ function finishBoot(){
   setTimeout(()=>{ document.getElementById("boot").style.display="none"; }, 650);
   state.started = true;
   if(FT !== null){ runFT(); }
-  else { lastNow = performance.now(); requestAnimationFrame(frame); }
+  else {
+    try{ renderFrame(0); updateHUD(); }catch(e){ window.__errors.push("gateFrame: " + e.message); }
+    const g = document.getElementById("gate");
+    g.classList.add("show");
+    requestAnimationFrame(()=>requestAnimationFrame(()=>g.classList.add("lit")));
+  }
 }
 
 /* fullscreen triangle */
@@ -1564,7 +1586,19 @@ function setQuality(q){
   state.scaleTarget = state.scale;
   if(!FT) makeFBOScale();
 }
+let showStarted = false;
+function startShow(){
+  if(showStarted || FT !== null) return;
+  showStarted = true;
+  const g = document.getElementById("gate");
+  g.classList.remove("lit");
+  setTimeout(()=>{ g.classList.remove("show"); }, 520);
+  AudioEngine.start(0);              // soundtrack locked to t=0, plays from the top
+  lastNow = performance.now();
+  requestAnimationFrame(frame);
+}
 window.addEventListener("keydown", (e)=>{
+  if(!showStarted && FT === null){ startShow(); e.preventDefault(); return; }
   const k = e.key.toLowerCase();
   if(k === " "){
     e.preventDefault();
@@ -1595,7 +1629,13 @@ window.addEventListener("keydown", (e)=>{
   }
   if(!state.audioStarted && (k !== "m")) AudioEngine.start(state.t);
 });
-window.addEventListener("pointerdown", ()=>{ if(!state.audioStarted) AudioEngine.start(state.t); });
+function gateTap(e){
+  if(showStarted || FT !== null) return;
+  if(e.cancelable) e.preventDefault();
+  startShow();
+}
+window.addEventListener("pointerdown", gateTap);
+window.addEventListener("touchstart", gateTap, {passive:false});
 
 /* ---------- main loop ---------- */
 let lastNow = 0, fpsAcc = 0, fpsN = 0, adaptTimer = 0;
